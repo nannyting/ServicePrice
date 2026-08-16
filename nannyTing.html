@@ -6,6 +6,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&amp;family=Noto+Sans+TC:wght@400;500;700;900&amp;display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
   :root{
     --sage:#8FB996;
@@ -98,6 +99,8 @@
   .pill-btn.danger:hover{border-color:#d9695f; background:#fdf1f0; color:#c1483d;}
   .pill-btn:disabled{opacity:.4; cursor:not-allowed;}
   #savepill{font-size:12px; color:var(--ink-soft); display:flex; align-items:center; gap:5px;}
+  .auth-status{font-size:12px; color:var(--ink-soft); display:flex; align-items:center; gap:6px;}
+  .auth-status button{background:none; border:none; color:var(--sage-deep); font-weight:700; font-size:12px; cursor:pointer; padding:0; text-decoration:underline;}
   #savepill .dotstate{width:7px;height:7px;border-radius:50%;background:var(--sage); transition:opacity .3s;}
 
   .menu-wrap{position:relative;}
@@ -511,6 +514,7 @@
   <a href="#top" class="brandmark"><span class="dot"></span><b>庭庭老師・東區在宅保姆</b></a>
   <div id="topbar-actions">
     <span id="savepill"><span class="dotstate"></span><span id="savepill-text">內容已儲存於本機</span></span>
+    <span id="auth-status" class="auth-status"></span>
     <button class="pill-btn" id="edit-toggle" onclick="toggleEditMode()">✏️ 編輯模式</button>
     <div class="menu-wrap">
       <button class="pill-btn primary" id="more-btn" onclick="toggleMenu()">⬇️ 下載 / 更多</button>
@@ -1563,6 +1567,20 @@
   </div>
 </div>
 
+<div class="modal-mask" id="login-modal">
+  <div class="modal-box">
+    <h3>🔒 登入才能編輯</h3>
+    <p>請輸入帳號密碼以進入編輯模式。</p>
+    <input id="login-email" type="email" placeholder="Email" autocomplete="username" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:10px;font-size:14px;">
+    <input id="login-password" type="password" placeholder="密碼" autocomplete="current-password" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;margin-bottom:8px;font-size:14px;">
+    <p id="login-error" style="display:none;color:#c1483d;font-size:12.5px;margin:0 0 10px;"></p>
+    <div class="row">
+      <button class="pill-btn" onclick="closeLoginModal()">取消</button>
+      <button class="pill-btn primary" id="login-submit-btn" onclick="attemptLogin()">登入</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-mask" id="link-modal">
   <div class="modal-box">
     <h3>插入超連結</h3>
@@ -1640,7 +1658,7 @@
    可下載成完整獨立網站檔案，離線也能編輯與保存。
    ============================================================ */
 
-const STORAGE_KEY = 'tingting-nursery-site-v12';
+const STORAGE_KEY = 'tingting-nursery-site-v14';
 
 const DEFAULT_STATE = {
   "profile": {
@@ -1967,14 +1985,34 @@ function escapeForDisplay(s){
 /* ============ EDIT MODE ============ */
 
 function toggleEditMode(){
-  // exit any block currently being edited first
+  if(editMode){
+    exitEditMode();
+    return;
+  }
+  if(isAuthConfigured() && !currentUser){
+    openLoginModal();
+    return;
+  }
+  enterEditMode();
+}
+
+function enterEditMode(){
   document.querySelectorAll('.block.editing').forEach(el=>{
     const id = el.id.replace('block-','');
     cancelEdit(id);
   });
-  editMode = !editMode;
+  editMode = true;
   renderAll();
-  if(editMode) showToast('已進入編輯模式，可以新增、編輯、刪除區塊囉');
+  showToast('已進入編輯模式，可以新增、編輯、刪除區塊囉');
+}
+
+function exitEditMode(){
+  document.querySelectorAll('.block.editing').forEach(el=>{
+    const id = el.id.replace('block-','');
+    cancelEdit(id);
+  });
+  editMode = false;
+  renderAll();
 }
 
 function toggleMenu(){
@@ -2813,12 +2851,125 @@ function downloadSite(){
   showToast('完整網站已下載，可離線開啟與繼續編輯');
 }
 
+/* ============ AUTH (Supabase) ============
+   1. Sign up at https://supabase.com (free), create a new project.
+   2. In Project Settings > API, copy the "Project URL" and "anon public" key
+      below into SUPABASE_URL / SUPABASE_ANON_KEY.
+   3. In Authentication > Users, manually add yourself as a user (email +
+      password) — do NOT enable public sign-up, since this site should only
+      have one editor (you).
+   4. Re-upload this file to GitHub. Editing will now require that login.
+   ============================================================ */
+const SUPABASE_URL = 'https://cfxxnxtmhcozqfgybggl.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNmeHhueHRtaGNvenFmZ3liZ2dsIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY4MTc4NTAsImV4cCI6MjEwMjM5Mzg1MH0.iQ8wzCLr3CVVskIA6MQGp6YtS9SxoPFVrANRgOFR010';
+
+let supabaseClient = null;
+let currentUser = null;
+
+function isAuthConfigured(){
+  return SUPABASE_URL && SUPABASE_URL.indexOf('YOUR_SUPABASE') === -1 &&
+         SUPABASE_ANON_KEY && SUPABASE_ANON_KEY.indexOf('YOUR_SUPABASE') === -1;
+}
+
+function initAuth(){
+  if(!isAuthConfigured()){
+    renderAuthStatus();
+    return;
+  }
+  supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  supabaseClient.auth.getSession().then(({data})=>{
+    currentUser = data && data.session ? data.session.user : null;
+    renderAuthStatus();
+  });
+  supabaseClient.auth.onAuthStateChange((_event, session)=>{
+    currentUser = session ? session.user : null;
+    renderAuthStatus();
+    if(!currentUser && editMode){
+      editMode = false;
+      renderAll();
+    }
+  });
+}
+
+function renderAuthStatus(){
+  const el = document.getElementById('auth-status');
+  if(!isAuthConfigured()){
+    el.innerHTML = '<span title="尚未設定 Supabase，登入功能未啟用">⚠️ 登入未設定</span>';
+    return;
+  }
+  if(currentUser){
+    el.innerHTML = '👋 ' + (currentUser.email || '已登入') + ' &nbsp;<button onclick="logout()">登出</button>';
+  } else {
+    el.innerHTML = '🔒 未登入';
+  }
+}
+
+function openLoginModal(){
+  document.getElementById('login-error').style.display = 'none';
+  document.getElementById('login-email').value = '';
+  document.getElementById('login-password').value = '';
+  document.getElementById('login-modal').classList.add('open');
+  setTimeout(()=> document.getElementById('login-email').focus(), 50);
+}
+function closeLoginModal(){
+  document.getElementById('login-modal').classList.remove('open');
+}
+async function attemptLogin(){
+  if(!isAuthConfigured()){
+    showLoginError('尚未設定 Supabase 連線資訊，請聯絡網站管理者完成設定。');
+    return;
+  }
+  const email = document.getElementById('login-email').value.trim();
+  const password = document.getElementById('login-password').value;
+  if(!email || !password){
+    showLoginError('請輸入 Email 與密碼。');
+    return;
+  }
+  const btn = document.getElementById('login-submit-btn');
+  btn.disabled = true;
+  btn.textContent = '登入中…';
+  const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  btn.disabled = false;
+  btn.textContent = '登入';
+  if(error){
+    showLoginError('登入失敗：帳號或密碼錯誤。');
+    return;
+  }
+  currentUser = data.user;
+  renderAuthStatus();
+  closeLoginModal();
+  showToast('登入成功');
+  enterEditMode();
+}
+function showLoginError(msg){
+  const el = document.getElementById('login-error');
+  el.textContent = msg;
+  el.style.display = 'block';
+}
+async function logout(){
+  if(supabaseClient) await supabaseClient.auth.signOut();
+  currentUser = null;
+  renderAuthStatus();
+  if(editMode){
+    editMode = false;
+    renderAll();
+  }
+  showToast('已登出');
+}
+document.addEventListener('keydown', (e)=>{
+  const lm = document.getElementById('login-modal');
+  if(lm && lm.classList.contains('open') && e.key === 'Enter'){
+    attemptLogin();
+  }
+});
+
 /* ============ INIT ============ */
 window.addEventListener('DOMContentLoaded', ()=>{
   document.getElementById('year').textContent = new Date().getFullYear();
   state = loadState();
   renderAll();
   initImageResizeClicks();
+  initAuth();
 });
 </script>
 
